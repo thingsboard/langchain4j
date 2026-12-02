@@ -358,8 +358,6 @@ class GoogleAiGeminiChatModelTest {
                             .frequencyPenalty(0.4)
                             .stopSequences(List.of("STOP", "END"))
                             .seed(42)
-                            .candidateCount(1)
-                            .responseLogprobs(false)
                             .build());
         }
 

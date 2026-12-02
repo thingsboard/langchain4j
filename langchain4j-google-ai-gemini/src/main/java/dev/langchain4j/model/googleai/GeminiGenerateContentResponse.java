@@ -1,6 +1,7 @@
 package dev.langchain4j.model.googleai;
 
 import java.util.List;
+import com.fasterxml.jackson.annotation.JsonEnumDefaultValue;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
@@ -19,6 +20,7 @@ record GeminiGenerateContentResponse(
             @JsonProperty("urlContextMetadata") GeminiUrlContextMetadata urlContextMetadata,
             @JsonProperty("groundingMetadata") GroundingMetadata groundingMetadata) {
         enum GeminiFinishReason {
+            @JsonEnumDefaultValue
             FINISH_REASON_UNSPECIFIED,
             STOP,
             MAX_TOKENS,
@@ -29,7 +31,18 @@ record GeminiGenerateContentResponse(
             BLOCKLIST,
             PROHIBITED_CONTENT,
             SPII,
-            MALFORMED_FUNCTION_CALL
+            MALFORMED_FUNCTION_CALL,
+            IMAGE_SAFETY,
+            IMAGE_PROHIBITED_CONTENT,
+            IMAGE_RECITATION,
+            IMAGE_OTHER,
+            NO_IMAGE,
+            UNEXPECTED_TOOL_CALL,
+            TOO_MANY_TOOL_CALLS,
+            MISSING_THOUGHT_SIGNATURE,
+            MALFORMED_RESPONSE,
+            ESCALATION,
+            CONTINUATION
         }
     }
 

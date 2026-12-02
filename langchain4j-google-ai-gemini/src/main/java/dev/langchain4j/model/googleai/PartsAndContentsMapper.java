@@ -16,6 +16,7 @@ import dev.langchain4j.data.image.Image;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.AudioContent;
 import dev.langchain4j.data.message.ChatMessage;
+import dev.langchain4j.data.message.ChatMessageType;
 import dev.langchain4j.data.message.Content;
 import dev.langchain4j.data.message.ImageContent;
 import dev.langchain4j.data.message.PdfFileContent;
@@ -317,117 +318,152 @@ final class PartsAndContentsMapper {
             boolean sendThinking,
             boolean mediaResolutionPerPartEnabled,
             boolean sendOriginalContentParts) {
-        return messages.stream()
-                .map(msg -> {
-                    switch (msg.type()) {
-                        case SYSTEM:
-                            SystemMessage systemMessage = (SystemMessage) msg;
+        List<GeminiContent> contents = new ArrayList<>();
+        boolean previousToolResult = false;
+        for (ChatMessage msg : messages) {
+            GeminiContent content = toGeminiContent(msg, systemInstruction, sendThinking, mediaResolutionPerPartEnabled, sendOriginalContentParts);
+            if (content == null) {
+                continue;
+            }
+            boolean toolResult = msg.type() == ChatMessageType.TOOL_EXECUTION_RESULT;
+            if (toolResult && previousToolResult) {
+                contents.set(contents.size() - 1, mergeToolResults(contents.get(contents.size() - 1), content));
+            } else {
+                contents.add(content);
+            }
+            previousToolResult = toolResult;
+        }
+        return contents;
+    }
 
-                            if (systemInstruction != null) {
-                                systemInstruction.addPart(GeminiContent.GeminiPart.builder()
-                                        .text(systemMessage.text())
-                                        .build());
-                                return null;
-                            }
+    private static GeminiContent mergeToolResults(GeminiContent previous, GeminiContent next) {
+        List<GeminiContent.GeminiPart> responses = new ArrayList<>();
+        List<GeminiContent.GeminiPart> others = new ArrayList<>();
+        for (GeminiContent content : List.of(previous, next)) {
+            for (GeminiContent.GeminiPart part : content.parts()) {
+                if (part.functionResponse() != null) {
+                    responses.add(part);
+                } else {
+                    others.add(part);
+                }
+            }
+        }
+        responses.addAll(others);
+        return new GeminiContent(responses, GeminiRole.USER.toString());
+    }
 
-                            if (isNotNullOrEmpty(systemMessage.text())) {
-                                return new GeminiContent(
-                                        List.of(GeminiContent.GeminiPart.builder()
-                                                .text(systemMessage.text())
-                                                .build()),
-                                        GeminiRole.MODEL.toString());
-                            }
+    private static GeminiContent toGeminiContent(
+            ChatMessage msg,
+            GeminiContent systemInstruction,
+            boolean sendThinking,
+            boolean mediaResolutionPerPartEnabled,
+            boolean sendOriginalContentParts) {
+        switch (msg.type()) {
+            case SYSTEM:
+                SystemMessage systemMessage = (SystemMessage) msg;
 
-                            return null;
-                        case AI:
-                            AiMessage aiMessage = (AiMessage) msg;
+                if (systemInstruction != null) {
+                    systemInstruction.addPart(GeminiContent.GeminiPart.builder()
+                            .text(systemMessage.text())
+                            .build());
+                    return null;
+                }
 
-                            if (sendOriginalContentParts) {
-                                List<GeminiContent.GeminiPart> originalParts = Json.convertValue(
-                                        aiMessage.attributes().get(ORIGINAL_PARTS_KEY), new TypeReference<>() {});
-                                if (originalParts != null) {
-                                    return new GeminiContent(originalParts, GeminiRole.MODEL.toString());
-                                }
-                            }
+                if (isNotNullOrEmpty(systemMessage.text())) {
+                    return new GeminiContent(
+                            List.of(GeminiContent.GeminiPart.builder()
+                                    .text(systemMessage.text())
+                                    .build()),
+                            GeminiRole.MODEL.toString());
+                }
 
-                            List<GeminiContent.GeminiPart> parts = new ArrayList<>();
+                return null;
+            case AI:
+                AiMessage aiMessage = (AiMessage) msg;
 
-                            if (sendThinking && isNotNullOrEmpty(aiMessage.thinking())) {
-                                parts.add(GeminiContent.GeminiPart.builder()
-                                        .text(aiMessage.thinking())
-                                        .thought(true)
-                                        .build());
-                            }
-
-                            if (isNotNullOrEmpty(aiMessage.text())) {
-                                parts.add(GeminiContent.GeminiPart.builder()
-                                        .text(aiMessage.text())
-                                        .build());
-                            }
-
-                            if (aiMessage.hasToolExecutionRequests()) {
-                                String thoughtSignature = null;
-                                if (sendThinking) {
-                                    thoughtSignature = aiMessage.attribute(THINKING_SIGNATURE_KEY, String.class);
-                                }
-                                parts.addAll(toGeminiParts(aiMessage.toolExecutionRequests(), thoughtSignature));
-                            }
-
-                            return new GeminiContent(parts, GeminiRole.MODEL.toString());
-
-                        case USER:
-                            UserMessage userMessage = (UserMessage) msg;
-
-                            return new GeminiContent(
-                                    userMessage.contents().stream()
-                                            .map(content -> fromContentToGPart(content, mediaResolutionPerPartEnabled))
-                                            .collect(Collectors.toList()),
-                                    GeminiRole.USER.toString());
-                        case TOOL_EXECUTION_RESULT:
-                            ToolExecutionResultMessage toolResultMessage = (ToolExecutionResultMessage) msg;
-
-                            if (!toolResultMessage.hasSingleText()) {
-                                List<GeminiContent.GeminiPart> toolParts = new ArrayList<>();
-                                Map<String, String> responseMap = new HashMap<>();
-                                for (dev.langchain4j.data.message.Content content : toolResultMessage.contents()) {
-                                    if (content instanceof TextContent textContent) {
-                                        responseMap.put("response", textContent.text());
-                                    } else if (content instanceof ImageContent imageContent) {
-                                        toolParts.add(fromContentToGPart(imageContent, mediaResolutionPerPartEnabled));
-                                    } else {
-                                        throw new UnsupportedFeatureException(
-                                                "Google AI Gemini does not support content type '" + content.type()
-                                                        + "' in tool results.");
-                                    }
-                                }
-                                if (responseMap.isEmpty()) {
-                                    responseMap.put("response", "");
-                                }
-                                toolParts.add(
-                                        0,
-                                        GeminiContent.GeminiPart.builder()
-                                                .functionResponse(new GeminiFunctionResponse(
-                                                        toolResultMessage.id(),
-                                                        toolResultMessage.toolName(),
-                                                        responseMap))
-                                                .build());
-                                return new GeminiContent(toolParts, GeminiRole.USER.toString());
-                            }
-
-                            return new GeminiContent(
-                                    List.of(GeminiContent.GeminiPart.builder()
-                                            .functionResponse(new GeminiFunctionResponse(
-                                                    toolResultMessage.id(),
-                                                    toolResultMessage.toolName(),
-                                                    Map.of("response", toolResultMessage.text())))
-                                            .build()),
-                                    GeminiRole.USER.toString());
-                        default:
-                            return null;
+                if (sendOriginalContentParts) {
+                    List<GeminiContent.GeminiPart> originalParts = Json.convertValue(
+                            aiMessage.attributes().get(ORIGINAL_PARTS_KEY), new TypeReference<>() {});
+                    if (originalParts != null) {
+                        return new GeminiContent(originalParts, GeminiRole.MODEL.toString());
                     }
-                })
-                .filter(Objects::nonNull)
-                .collect(Collectors.toList());
+                }
+
+                List<GeminiContent.GeminiPart> parts = new ArrayList<>();
+
+                if (sendThinking && isNotNullOrEmpty(aiMessage.thinking())) {
+                    parts.add(GeminiContent.GeminiPart.builder()
+                            .text(aiMessage.thinking())
+                            .thought(true)
+                            .build());
+                }
+
+                if (isNotNullOrEmpty(aiMessage.text())) {
+                    parts.add(GeminiContent.GeminiPart.builder()
+                            .text(aiMessage.text())
+                            .build());
+                }
+
+                if (aiMessage.hasToolExecutionRequests()) {
+                    String thoughtSignature = null;
+                    if (sendThinking) {
+                        thoughtSignature = aiMessage.attribute(THINKING_SIGNATURE_KEY, String.class);
+                    }
+                    parts.addAll(toGeminiParts(aiMessage.toolExecutionRequests(), thoughtSignature));
+                }
+
+                return new GeminiContent(parts, GeminiRole.MODEL.toString());
+
+            case USER:
+                UserMessage userMessage = (UserMessage) msg;
+
+                return new GeminiContent(
+                        userMessage.contents().stream()
+                                .map(content -> fromContentToGPart(content, mediaResolutionPerPartEnabled))
+                                .collect(Collectors.toList()),
+                        GeminiRole.USER.toString());
+            case TOOL_EXECUTION_RESULT:
+                ToolExecutionResultMessage toolResultMessage = (ToolExecutionResultMessage) msg;
+
+                if (!toolResultMessage.hasSingleText()) {
+                    List<GeminiContent.GeminiPart> toolParts = new ArrayList<>();
+                    Map<String, String> responseMap = new HashMap<>();
+                    for (dev.langchain4j.data.message.Content content : toolResultMessage.contents()) {
+                        if (content instanceof TextContent textContent) {
+                            responseMap.put("response", textContent.text());
+                        } else if (content instanceof ImageContent imageContent) {
+                            toolParts.add(fromContentToGPart(imageContent, mediaResolutionPerPartEnabled));
+                        } else {
+                            throw new UnsupportedFeatureException(
+                                    "Google AI Gemini does not support content type '" + content.type()
+                                            + "' in tool results.");
+                        }
+                    }
+                    if (responseMap.isEmpty()) {
+                        responseMap.put("response", "");
+                    }
+                    toolParts.add(
+                            0,
+                            GeminiContent.GeminiPart.builder()
+                                    .functionResponse(new GeminiFunctionResponse(
+                                            toolResultMessage.id(),
+                                            toolResultMessage.toolName(),
+                                            responseMap))
+                                    .build());
+                    return new GeminiContent(toolParts, GeminiRole.USER.toString());
+                }
+
+                return new GeminiContent(
+                        List.of(GeminiContent.GeminiPart.builder()
+                                .functionResponse(new GeminiFunctionResponse(
+                                        toolResultMessage.id(),
+                                        toolResultMessage.toolName(),
+                                        Map.of("response", toolResultMessage.text())))
+                                .build()),
+                        GeminiRole.USER.toString());
+            default:
+                return null;
+        }
     }
 
     /**

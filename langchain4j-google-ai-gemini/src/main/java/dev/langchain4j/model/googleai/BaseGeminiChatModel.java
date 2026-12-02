@@ -81,8 +81,8 @@ class BaseGeminiChatModel {
         this.sendThinking = getOrDefault(builder.sendThinking, false);
         this.sendOriginalContentParts = getOrDefault(builder.sendOriginalContentParts, false);
         this.seed = builder.seed;
-        this.responseLogprobs = getOrDefault(builder.responseLogprobs, false);
-        this.enableEnhancedCivicAnswers = getOrDefault(builder.enableEnhancedCivicAnswers, false);
+        this.responseLogprobs = builder.responseLogprobs;
+        this.enableEnhancedCivicAnswers = builder.enableEnhancedCivicAnswers;
         this.logprobs = builder.logprobs;
         this.mediaResolution = builder.mediaResolution;
         this.mediaResolutionPerPartEnabled = getOrDefault(builder.mediaResolutionPerPartEnabled, false);
@@ -200,7 +200,6 @@ class BaseGeminiChatModel {
                 .contents(geminiContentList)
                 .systemInstruction(systemInstruction)
                 .generationConfig(GeminiGenerationConfig.builder()
-                        .candidateCount(1) // Multiple candidates aren't supported by langchain4j
                         .maxOutputTokens(parameters.maxOutputTokens())
                         .responseMimeType(computeMimeType(responseFormat))
                         .responseSchema(schema)

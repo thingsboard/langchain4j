@@ -238,6 +238,93 @@ class PartsAndContentsMapperTest {
     }
 
     @Test
+    void fromMessageToGContent_sendsParallelToolResultsInOneUserTurn() {
+        // Given
+        ToolExecutionRequest first = ToolExecutionRequest.builder().id("a").name("read_a").arguments("{}").build();
+        ToolExecutionRequest second = ToolExecutionRequest.builder().id("b").name("read_b").arguments("{}").build();
+        List<dev.langchain4j.data.message.ChatMessage> messages = List.of(
+                UserMessage.from("Read both"),
+                AiMessage.from(first, second),
+                ToolExecutionResultMessage.from(first, "A"),
+                ToolExecutionResultMessage.from(second, "B"),
+                AiMessage.from("Both read."));
+
+        // When
+        List<GeminiContent> contents = PartsAndContentsMapper.fromMessageToGContent(messages, null, false, false);
+
+        // Then
+        assertThat(contents).extracting(GeminiContent::role).containsExactly("user", "model", "user", "model");
+        assertThat(contents.get(2).parts())
+                .extracting(part -> part.functionResponse().name())
+                .containsExactly("read_a", "read_b");
+    }
+
+    @Test
+    void fromMessageToGContent_keepsToolResultImagesAfterAllFunctionResponses() {
+        // Given
+        ToolExecutionRequest first = ToolExecutionRequest.builder().id("a").name("snap_a").arguments("{}").build();
+        ToolExecutionRequest second = ToolExecutionRequest.builder().id("b").name("read_b").arguments("{}").build();
+        ToolExecutionResultMessage withImage = ToolExecutionResultMessage.builder()
+                .id("a")
+                .toolName("snap_a")
+                .contents(List.of(
+                        TextContent.from("shot"),
+                        ImageContent.from(Image.builder().base64Data("aGVsbG8=").mimeType("image/png").build())))
+                .build();
+        List<dev.langchain4j.data.message.ChatMessage> messages = List.of(
+                UserMessage.from("Both"), AiMessage.from(first, second), withImage, ToolExecutionResultMessage.from(second, "B"));
+
+        // When
+        List<GeminiContent> contents = PartsAndContentsMapper.fromMessageToGContent(messages, null, false, false);
+
+        // Then
+        List<GeminiContent.GeminiPart> parts = contents.get(2).parts();
+        assertThat(parts).hasSize(3);
+        assertThat(parts.get(0).functionResponse().name()).isEqualTo("snap_a");
+        assertThat(parts.get(1).functionResponse().name()).isEqualTo("read_b");
+        assertThat(parts.get(2).inlineData().mimeType()).isEqualTo("image/png");
+    }
+
+    @Test
+    void finishReason_readsUnknownValuesAsUnspecified() {
+        // When
+        GeminiGenerateContentResponse response = Json.fromJson("""
+                {"candidates": [{"finishReason": "SOMETHING_NEW"}, {"finishReason": "MISSING_THOUGHT_SIGNATURE"}, {"finishReason": "CONTINUATION"}]}""",
+                GeminiGenerateContentResponse.class);
+
+        // Then
+        assertThat(response.candidates())
+                .extracting(GeminiGenerateContentResponse.GeminiCandidate::finishReason)
+                .containsExactly(
+                        GeminiGenerateContentResponse.GeminiCandidate.GeminiFinishReason.FINISH_REASON_UNSPECIFIED,
+                        GeminiGenerateContentResponse.GeminiCandidate.GeminiFinishReason.MISSING_THOUGHT_SIGNATURE,
+                        GeminiGenerateContentResponse.GeminiCandidate.GeminiFinishReason.CONTINUATION);
+        assertThat(FinishReasonMapper.fromGFinishReasonToFinishReason(
+                        GeminiGenerateContentResponse.GeminiCandidate.GeminiFinishReason.CONTINUATION))
+                .isEqualTo(dev.langchain4j.model.output.FinishReason.LENGTH);
+    }
+
+    @Test
+    void thinkingLevel_isLowercasedIndependentlyOfTheDefaultLocale() {
+        java.util.Locale previous = java.util.Locale.getDefault();
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"));
+            assertThat(GeminiThinkingConfig.builder()
+                            .thinkingLevel(GeminiThinkingConfig.GeminiThinkingLevel.MEDIUM)
+                            .build()
+                            .thinkingLevel())
+                    .isEqualTo("medium");
+            assertThat(GeminiThinkingConfig.builder()
+                            .thinkingLevel(GeminiThinkingConfig.GeminiThinkingLevel.XHIGH)
+                            .build()
+                            .thinkingLevel())
+                    .isEqualTo("xhigh");
+        } finally {
+            java.util.Locale.setDefault(previous);
+        }
+    }
+
+    @Test
     void fromMessageToGContent_preservesToolExecutionRequestId() {
         // Given
         ToolExecutionRequest toolExecutionRequest = ToolExecutionRequest.builder()

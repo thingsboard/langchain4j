@@ -3,6 +3,8 @@ package dev.langchain4j.model.googleai;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import java.util.Locale;
+
 @JsonInclude(JsonInclude.Include.NON_EMPTY)
 public record GeminiThinkingConfig(
         @JsonProperty("includeThoughts") Boolean includeThoughts,
@@ -13,7 +15,8 @@ public record GeminiThinkingConfig(
         MINIMAL,
         LOW,
         MEDIUM,
-        HIGH
+        HIGH,
+        XHIGH
     }
 
     public static Builder builder() {
@@ -41,7 +44,7 @@ public record GeminiThinkingConfig(
         }
 
         public Builder thinkingLevel(GeminiThinkingLevel thinkingLevel) {
-            this.thinkingLevel = thinkingLevel.toString().toLowerCase();
+            this.thinkingLevel = thinkingLevel.toString().toLowerCase(Locale.ROOT);
             return this;
         }
 
