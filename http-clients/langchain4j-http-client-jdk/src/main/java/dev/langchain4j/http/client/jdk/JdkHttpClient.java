@@ -12,6 +12,7 @@ import dev.langchain4j.http.client.FormDataFile;
 import dev.langchain4j.http.client.SuccessfulHttpResponse;
 import dev.langchain4j.http.client.sse.ServerSentEventListener;
 import dev.langchain4j.http.client.sse.ServerSentEventParser;
+import dev.langchain4j.internal.DefaultExecutorProvider;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -23,11 +24,14 @@ import java.net.http.HttpResponse.BodyHandlers;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 public class JdkHttpClient implements HttpClient {
 
     private final java.net.http.HttpClient delegate;
     private final Duration readTimeout;
+    private final Executor responseHandlerExecutor;
 
     public JdkHttpClient(JdkHttpClientBuilder builder) {
         java.net.http.HttpClient.Builder httpClientBuilder =
@@ -37,6 +41,8 @@ public class JdkHttpClient implements HttpClient {
         }
         this.delegate = httpClientBuilder.build();
         this.readTimeout = builder.readTimeout();
+        this.responseHandlerExecutor = runningInCallerWhenRejected(
+                getOrDefault(builder.responseHandlerExecutor(), DefaultExecutorProvider::getDefaultExecutorService));
     }
 
     public static JdkHttpClientBuilder builder() {
@@ -69,8 +75,11 @@ public class JdkHttpClient implements HttpClient {
     public void execute(HttpRequest request, ServerSentEventParser parser, ServerSentEventListener listener) {
         java.net.http.HttpRequest jdkRequest = toJdkRequest(request);
 
+        // The JDK client completes the future of sendAsync() on ForkJoinPool.commonPool(), which the whole JVM
+        // shares and which has few workers. A listener may block, for example while a tool runs, so the response
+        // is parsed and the listener is called on responseHandlerExecutor instead.
         delegate.sendAsync(jdkRequest, BodyHandlers.ofInputStream())
-                .thenAccept(jdkResponse -> {
+                .thenAcceptAsync(jdkResponse -> {
                     if (!isSuccessful(jdkResponse)) {
                         HttpException exception = new HttpException(jdkResponse.statusCode(), readBody(jdkResponse));
                         ignoringExceptions(() -> listener.onError(exception));
@@ -86,15 +95,27 @@ public class JdkHttpClient implements HttpClient {
                     } catch (IOException e) {
                         throw new RuntimeException(e);
                     }
-                })
-                .exceptionally(throwable -> {
+                }, responseHandlerExecutor)
+                .exceptionallyAsync(throwable -> {
                     if (throwable.getCause() instanceof HttpTimeoutException) {
                         ignoringExceptions(() -> listener.onError(new TimeoutException(throwable)));
                     } else {
                         ignoringExceptions(() -> listener.onError(throwable));
                     }
                     return null;
-                });
+                }, responseHandlerExecutor);
+    }
+
+    // An executor that was shut down rejects the task. The calling thread then runs it, so that the listener
+    // still hears how the request ended.
+    private static Executor runningInCallerWhenRejected(Executor executor) {
+        return command -> {
+            try {
+                executor.execute(command);
+            } catch (RejectedExecutionException e) {
+                command.run();
+            }
+        };
     }
 
     private java.net.http.HttpRequest toJdkRequest(HttpRequest request) {
