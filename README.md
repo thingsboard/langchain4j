@@ -33,6 +33,9 @@ Versions follow the `{upstream_version}-TB{N}` scheme, where `{upstream_version}
 - Deferred async tool execution in streaming — tools are submitted to the executor after `intermediateResponseHandler` fires, ensuring intermediate text is delivered before tool execution events (`95b9b3d`).
 - Pre-built `UserMessage` arguments — an `AiServices` method may pass a fully constructed `UserMessage` (recognized via `@UserMessage` on the parameter, or as the sole un-annotated argument) and have it used verbatim, preserving its contents and attributes, instead of assembling one from a template (`85ce410`).
 
+### HTTP clients
+- `JdkHttpClient` handles streamed (SSE) responses on a dedicated executor instead of `ForkJoinPool.commonPool()`, so a listener that blocks (for example while a tool runs) no longer keeps other streamed responses from being read; the executor is set with `JdkHttpClientBuilder.responseHandlerExecutor(...)` (`7380b0e`).
+
 ### Build & distribution
 - Maven group ID changed to `org.thingsboard.langchain4j` (`d18c050`).
 - Distribution management configured for ThingsBoard's Maven repository (`4075ddf`, `ae6de7e`, `615a46d`).
